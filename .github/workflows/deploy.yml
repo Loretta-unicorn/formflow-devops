@@ -1,0 +1,58 @@
+name: Deploy FormFlow to Azure VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Explicit Docker Hub image tag to deploy (e.g., v0.1.0)"
+        required: true
+        default: "v0.1.0"
+        type: string
+  push:
+    tags:
+      - "v*.*.*"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve image tag
+        id: resolve_tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.image_tag }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          echo "Resolved tag: ${TAG}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          script: |
+            set -euo pipefail
+            cd ~/formflow-devops
+
+            if [ ! -f .env ]; then
+              echo "Error: ~/formflow-devops/.env is missing on the VM."
+              exit 1
+            fi
+
+            # Update or append IMAGE_TAG in .env so compose uses the exact tag
+            if grep -q '^IMAGE_TAG=' .env; then
+              sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=${{ steps.resolve_tag.outputs.tag }}/" .env
+            else
+              echo "IMAGE_TAG=${{ steps.resolve_tag.outputs.tag }}" >> .env
+            fi
+
+            docker compose pull
+            docker compose up -d --remove-orphans
+            docker compose ps
